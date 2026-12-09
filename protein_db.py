@@ -9,30 +9,25 @@ def _generate_hash(sequence: str) -> str:
 
 # Единый реестр доступных белков: эталонная ДНК, эталонный белок и файл структуры
 PROTEIN_REGISTRY = {
-    "Человеческий проинсулин (1ZEG)": {
+    "Человеческий проинсулин (2KQP)": {
         "dna": "tttgtgaaccaacacctgtgcggctcacacctggtggaagctctctacctagtgtgcggggaacgaggcttcttctacacacccaagacccgccgggaggcagaggacctgcaggtggggcaggtggagctgggcgggggccctggtgcaggcagcctgcagcccttggccctggaggggtccctgcagaagcgtggcattgtggaacaatgctgtaccagcatctgctccctctaccagctggagaactactgcaactag",
         "protein": "FVNQHLCGSHLVEALYLVCGERGFFYTPKTRREAEDLQVGQVELGGGPGAGSLQPLALEGSLQKRGIVEQCCTSICSLYQLENYCN",
-        "file": "pdb1zeg.ent"
+        "file": "pdb2kqp.ent"
     },
     "Лизоцим куриного яйца (1LYZ)": {
-        "dna": "aaagtctttggacgatgtgagctggcagcggctatgaagagtcacggacttgataactaccgcggatacagcctgggaaactgggtgtgtgctgcaaaattcgagagtaacttcaacacccaggctacaaaccgtaacaccgatggcagtaccgactacggcatcctacagatcaacagccgctggtggtgcaacgatggccgaaccccaggatcgaggaacctgtgcaacatcccgtgctcagccctgctgagctcagacataacagcgagcgtgaactgcgcgaagaagatcgtcagcgatggaaacggcatgaacgcgtgggtcgcctggcgcaaccgctgcaagggtaccgacgtccaggcgtggatcagaggctgccggctgtaa",
-        "protein": "KVFGRCELAAAMKSHGLDNYRGYSLGNWVCAAKFESNFNTQATNRNTDGSTDYGILQINSRWWCNDGRTPGSRNLCNIPCSALLSSDITASVNCAKKIVSDGNGMNAWVAWRNRCKGTDVQAWIRGCRL",
+        "dna": "aaagtctttggacgatgtgagctggcagcggctatgaagcgtcacggacttgataactaccgcggatacagcctgggaaactgggtgtgtgctgcaaaattcgagagtaacttcaacacccaggctacaaaccgtaacaccgatggcagtaccgactacggcatcctacagatcaacagccgctggtggtgcaacgatggccgaaccccaggatcgaggaacctgtgcaacatcccgtgctcagccctgctgagctcagacataacagcgagcgtgaactgcgcgaagaagatcgtcagcgatggaaacggcatgaacgcgtgggtcgcctggcgcaaccgctgcaagggtaccgacgtccaggcgtggatcagaggctgccggctgtaa",
+        "protein": "KVFGRCELAAAMKRHGLDNYRGYSLGNWVCAAKFESNFNTQATNRNTDGSTDYGILQINSRWWCNDGRTPGSRNLCNIPCSALLSSDITASVNCAKKIVSDGNGMNAWVAWRNRCKGTDVQAWIRGCRL",
         "file": "pdb1lyz.ent"
     },
     "Миоглобин кашалота (1MBO)": {
-        "dna": "atgggtttgacggatggcgaatggcagctggtgctgaacgtgtggggcaaggtggaggccgacattccgggccacggccaggaggtgctgatccgcctgttcaagggccacccggagaccctggagaagttcgacaagttcaagcacctgaagagcgaggacgagatgaaggccagcgaggacctgaagaagcacggctgcaccgtgctgaccgccctgggcaccatcctgaagaagaagggccagcacgccgccgagatccagccgctggcccagagccacgccaccaagcacaagatcccggtgaagtacctggagttcatcagcgaggccatcatccaggtgctgcagagcaagcacccgggcgacttcggcgccgacgcccagggcgccatgaacaaggccctggagctgttccgcaaggacatcgccgccaagtacaaggagctgggctaccagggctag",
-        "protein": "MGLTDGEWQLVLNVWGKVEADIPGHGQEVLIRLFKGHPETLEKFDKFKHLKSEDEMKASEDLKKHGCTVLTALGTILKKKGQHAAEIQPLAQSHATKHKIPVKYLEFISEAIIQVLQSKHPGDFGADAQGAMNKALELFRKDIAAKYKELGYQG",
+        "dna": "gttctgtctgaaggtgaatggcagctggttctgcatgtttgggctaaagttgaagctgatgtcgctggtcatggtcaggacatcctgattcgactgttcaaatctcatccggaaactctggaaaaattcgatcgtttcaaacatctgaaaactgaagctgaaatgaaagcttctgaagatctgaagaaacatggtgttaccgtgttaactgccctaggtgctatccttaagaaaaaagggcatcatgaagctgagctcaaaccgcttgcacaatctcatgctactaaacataagatcccgatcaaatacctggaattcatctctgaagcgatcatccatgttctgcattctagacatccaggtgacttcggtgctgacgctcagggtgctatgaacaaagctctcgagctgttccgtaaagatatcgctgctaagtacaaagaactgggttaccagggttga",
+        "protein": "VLSEGEWQLVLHVWAKVEADVAGHGQDILIRLFKSHPETLEKFDRFKHLKTEAEMKASEDLKKHGVTVLTALGAILKKKGHHEAELKPLAQSHATKHKIPIKYLEFISEAIIHVLHSRHPGDFGADAQGAMNKALELFRKDIAAKYKELGYQG",
         "file": "pdb1mbo.ent"
     },
     "Человеческий гемоглобин — Альфа-цепь (1A3N)": {
         "dna": "gtgctgtctcccgccgacaagaccaacgtcaaggccgcctggggtaaggtcggcgcgcacgctggcgaggtgggcgccgaggccctggagaggatgttcctgtccttccccaccaccaagacctacttcccgcacttcgacctgagccacggctctgcccaggttaagggccacggcaagaaggtggccgacgcgctgaccaacgccgtggcgcacgtggacgacatgcccaacgcgctgtccgccctgagcgacctgcacgcgcacaagcttcgggtggacccggtcaacttcaagctcctaagccactgcctgctggtgaccctggccgcccacctccccgccgagttcacccctgcggtccacgcctccctggacaagttcctggcttctgtgagcaccgtgctgacctccaaataccgt",
         "protein": "VLSPADKTNVKAAWGKVGAHAGEVGAEALERMFLSFPTTKTYFPHFDLSHGSAQVKGHGKKVADALTNAVAHVDDMPNALSALSDLHAHKLRVDPVNFKLLSHCLLVTLAAHLPAEFTPAVHASLDKFLASVSTVLTSKYR",
         "file": "pdb1a3n.ent"
-    },
-    "Зеленый флуоресцентный белок GFP (1EMA)": {
-        "dna": "atggtgagcaagggcgaggagctgttcaccggggtggtgcccatcctggtcgagctggacggcgacgtaaacggccacaagttcagcgtgtccggcgagggcgagggcgatgccacctacggcaagctgaccctgaagttcatctgcaccaccggcaagctgcccgtgccctggcccaccctcgtgaccaccctgacctacggcgtgcagtgcttcagccgctaccccgaccacatgaagcagcacgacttcttcaagtccgccatgcccgaaggctacgtccaggagcgcaccatcttcttcaaggacgacggcaactacaagacccgcgccgaggtgaagttcgagggcgacaccctggtgaaccgcatcgagctgaagggcatcgacttcaaggaggacggcaacatcctggggcacaagctggagtacaactacaacagccacaacgtctatatcatggccgacaagcagaagaacggcatcaaggtgaacttcaagatccgccacaacatcgaggacggcagcgtgcagctcgccgaccactaccagcagaacacccccatcggcgacggccccgtgctgctgcccgacaaccactacctgagcacccagtccgccctgagcaaagaccccaacgagaagcgcgatcacatggtcctgctggagttcgtgaccgccgccgggatcactctcggcatggacgagctgtacaag",
-        "protein": "MVSKGEELFTGVVPILVELDGDVNGHKFSVSGEGEGDATYGKLTLKFICTTGKLPVPWPTLVTTLTYGVQCFSRYPDHMKQHDFFKSAMPEGYVQERTIFFKDDGNYKTRAEVKFEGDTLVNRIELKGIDFKEDGNILGHKLEYNYNSHNVYIMADKQKNGIKVNFKIRHNIEDGSVQLADHYQQNTPIGDGPVLLPDNHYLSTQSALSKDPNEKRDHMVLLEFVTAAGITLGMDELYK",
-        "file": "pdb1ema.ent"
     },
     "Цитохром C сердца лошади (1HRC)": {
         "dna": "ggtgatgttgagaagggcaagaagatctttgtccagaagtgtgcccagtgccacactgtggaaaagggaggcaagcacaagactgggccaaacctccatggtctgtttgggcggaagacagggcaggcccctggatttacttacacagatgccaacaagaacaagggcatcacctggaaagaggagacactgatggagtatttggagaatcccaagaagtacatccctggcacaaaaatgatctttgctggcattaagaagaagacggagcgggaggacctgatcgcttacctcaagaaggctaccaatgagtga",

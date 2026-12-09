@@ -1,20 +1,22 @@
-"""Sequence Interface for Genetic Modeling and Analysis (SIGMA) v1.2"""
+"""Sequence Interface for Genetic Modeling and Analysis (SIGMA) v1.3"""
 
 import sys
 import os
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QTextEdit, QVBoxLayout,
-    QHBoxLayout, QWidget, QPushButton, QSplitter, QComboBox, QLabel
+    QHBoxLayout, QWidget, QPushButton, QSplitter, QComboBox,
+    QLabel, QTabWidget, QLineEdit, QFormLayout, QGroupBox
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtCore import Qt, QThread
 
-# Модули SIGMA v1.2
+# Модули SIGMA v1.3
 from pdb_finder import LocalPDBFinder
 from protein_db import PROTEIN_REGISTRY
 from seq_analyzer import SequenceAnalyzer, VALID_DNA_CHARS, VALID_PROTEIN_CHARS
 from syntax_tools import SequenceSyntaxHighlighter, highlight_mutations, clear_extra_highlights
 from viewer_3d import Protein3DViewer
+from protein_metrics import ProteinMetricsCalculator
 
 # Принудительно отключаем черные списки видеокарт Chromium на уровне ОС
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--ignore-gpu-blocklist --disable-gpu-driver-bug-workarounds"
@@ -41,12 +43,21 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("SIGMA")
         self.resize(1180, 700)
 
-        # Инициализируем движки анализа и 3D-визуализации
+        # Инициализируем движки анализа, метрик и 3D-визуализации
         self.analyzer = SequenceAnalyzer()
+        self.metrics_calc = ProteinMetricsCalculator()
         self.viewer_3d = Protein3DViewer()
         self.current_protein_mutations = []
 
         self.setup_ui()
+
+    def _create_readonly_field(self, placeholder: str = "—") -> QLineEdit:
+        """Создает аккуратное read-only поле с возможностью копирования текста"""
+        field = QLineEdit()
+        field.setReadOnly(True)
+        field.setPlaceholderText(placeholder)
+        field.setStyleSheet("background-color: #f7f7f7; color: #222; padding: 4px 6px;")
+        return field
 
     def setup_ui(self):
         main_widget = QWidget()
@@ -57,12 +68,12 @@ class MainWindow(QMainWindow):
 
         main_splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # --- ЛЕВАЯ ЧАСТЬ (Редакторы ДНК и Белка) ---
+        # --- ЛЕВАЯ ЧАСТЬ ---
         left_container = QWidget()
         left_layout = QVBoxLayout(left_container)
         left_layout.setContentsMargins(0, 0, 4, 0)
 
-        # Верхняя панель выбора белка + кнопка сброса
+        # Верхняя панель выбора белка + кнопка сброса (всегда видна над вкладками)
         selector_row = QHBoxLayout()
         self.protein_selector = QComboBox()
         self.protein_selector.addItems(PROTEIN_REGISTRY.keys())
@@ -80,13 +91,15 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(QLabel("Выберите эталонный белок или режим свободного ввода:"))
         left_layout.addLayout(selector_row)
 
-        # Разделитель для двух уровней редактирования
+        # Вкладки левой панели (не меняют размер 3D-вьюера при переключении)
+        self.left_tabs = QTabWidget()
+
+        # === ВКЛАДКА 1: Редакторы ДНК и Белка ===
         text_splitter = QSplitter(Qt.Orientation.Vertical)
 
-        # Блок 1: Низкий уровень (ДНК)
         dna_panel = QWidget()
         dna_layout = QVBoxLayout(dna_panel)
-        dna_layout.setContentsMargins(0, 4, 0, 4)
+        dna_layout.setContentsMargins(4, 6, 4, 4)
 
         self.dna_editor = QTextEdit()
         self.dna_editor.setPlaceholderText("Введите кодирующую ДНК (только символы A, T, G, C)...")
@@ -99,10 +112,9 @@ class MainWindow(QMainWindow):
         dna_layout.addWidget(self.dna_editor)
         dna_layout.addWidget(self.dna_run_button)
 
-        # Блок 2: Высокий уровень (Белок)
         protein_panel = QWidget()
         protein_layout = QVBoxLayout(protein_panel)
-        protein_layout.setContentsMargins(0, 4, 0, 0)
+        protein_layout.setContentsMargins(4, 4, 4, 4)
 
         self.protein_reader = QTextEdit()
         self.protein_reader.setPlaceholderText("Аминокислотная последовательность (20 стандартных аминокислот)...")
@@ -117,7 +129,39 @@ class MainWindow(QMainWindow):
 
         text_splitter.addWidget(dna_panel)
         text_splitter.addWidget(protein_panel)
-        left_layout.addWidget(text_splitter)
+        self.left_tabs.addTab(text_splitter, "Последовательности")
+
+        # === ВКЛАДКА 2: Физико-химические метрики ===
+        metrics_tab = QWidget()
+        metrics_tab_layout = QVBoxLayout(metrics_tab)
+        metrics_tab_layout.setContentsMargins(6, 10, 6, 6)
+
+        metrics_group = QGroupBox("Расчетные параметры полипептидной цепи")
+        form_layout = QFormLayout(metrics_group)
+        form_layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        form_layout.setVerticalSpacing(10)
+
+        self.metric_length = self._create_readonly_field()
+        self.metric_mw = self._create_readonly_field()
+        self.metric_pi = self._create_readonly_field()
+        self.metric_instability = self._create_readonly_field()
+        self.metric_gravy = self._create_readonly_field()
+        self.metric_charge = self._create_readonly_field()
+        self.metric_aromaticity = self._create_readonly_field()
+
+        form_layout.addRow("Длина цепи:", self.metric_length)
+        form_layout.addRow("Молекулярная масса:", self.metric_mw)
+        form_layout.addRow("Изоэлектрическая точка (pI):", self.metric_pi)
+        form_layout.addRow("Индекс нестабильности:", self.metric_instability)
+        form_layout.addRow("Гидрофобность (Kyte-Doolittle GRAVY):", self.metric_gravy)
+        form_layout.addRow("Суммарный заряд (при pH 7.4):", self.metric_charge)
+        form_layout.addRow("Ароматичность (Phe+Trp+Tyr):", self.metric_aromaticity)
+
+        metrics_tab_layout.addWidget(metrics_group)
+        metrics_tab_layout.addStretch(1)  # Прижимаем карточку к верху вкладки
+        self.left_tabs.addTab(metrics_tab, "Физ-хим метрики")
+
+        left_layout.addWidget(self.left_tabs)
 
         # --- ПРАВАЯ ЧАСТЬ (Интерактивная 3D Графика) ---
         self.graphics_panel = QWebEngineView()
@@ -128,15 +172,70 @@ class MainWindow(QMainWindow):
         main_splitter.setSizes([560, 620])
 
         # --- НИЖНЯЯ ЧАСТЬ (Строка логов) ---
-        self.status_log = QLabel("[Система] SIGMA v1.2 готова к работе.")
+        self.status_log = QLabel("[Система] SIGMA v1.3 готова к работе.")
         self.status_log.setStyleSheet("color: #ddd; background-color: #252525; padding: 6px; font-family: monospace;")
-        self.status_log.setFixedHeight(32)  # <-- Фиксируем аккуратную высоту строки
+        self.status_log.setFixedHeight(32)
 
-        window_layout.addWidget(main_splitter, stretch=1)  # <-- Отдаем всё пространство рабочей области
+        window_layout.addWidget(main_splitter, stretch=1)
         window_layout.addWidget(self.status_log, stretch=0)
 
         # Загружаем первый белок при старте
         self.on_protein_selected()
+
+    def _clear_metrics_fields(self):
+        """Очищает все read-only поля метрик"""
+        for field in (
+            self.metric_length, self.metric_mw, self.metric_pi,
+            self.metric_instability, self.metric_gravy,
+            self.metric_charge, self.metric_aromaticity
+        ):
+            field.clear()
+
+    def _update_metrics(self, protein_seq: str, wt_protein_seq: str | None = None):
+        """Пересчитывает физико-химические метрики (и дельты при наличии эталона)"""
+        try:
+            res = self.metrics_calc.calculate(protein_seq)
+        except Exception:
+            self._clear_metrics_fields()
+            return
+
+        if res is None:
+            self._clear_metrics_fields()
+            return
+
+        # Считаем дельты, только если задан эталонный белок (не режим свободного ввода)
+        delta = None
+        if wt_protein_seq:
+            try:
+                wt_res = self.metrics_calc.calculate(wt_protein_seq)
+                delta = self.metrics_calc.calculate_delta(wt_res, res)
+            except Exception:
+                delta = None
+
+        fmt = self.metrics_calc.format_delta
+
+        d_len = fmt(delta.length, 0, "а.о.") if delta else ""
+        d_mw = (
+            f" ({delta.molecular_weight_da:+.2f} Да / {delta.molecular_weight_kda:+.2f} кДа)"
+            if delta and (delta.molecular_weight_da != 0 or delta.molecular_weight_kda != 0)
+            else ""
+        )
+        d_pi = fmt(delta.isoelectric_point, 2) if delta else ""
+        d_inst = fmt(delta.instability_index, 2) if delta else ""
+        d_gravy = fmt(delta.gravy, 3) if delta else ""
+        d_charge = fmt(delta.charge_at_ph74, 2) if delta else ""
+        d_arom = fmt(delta.aromaticity, 1, "%") if delta else ""
+
+        stability_tag = "стабильный" if res.is_stable else "нестабильный (порог 40)"
+        hydro_tag = "гидрофобный" if res.gravy > 0 else ("гидрофильный" if res.gravy < 0 else "нейтральный")
+
+        self.metric_length.setText(f"{res.length} а.о.{d_len}")
+        self.metric_mw.setText(f"{res.molecular_weight_da} Да ({res.molecular_weight_kda} кДа){d_mw}")
+        self.metric_pi.setText(f"{res.isoelectric_point}{d_pi}")
+        self.metric_instability.setText(f"{res.instability_index} — {stability_tag}{d_inst}")
+        self.metric_gravy.setText(f"{res.gravy} — {hydro_tag}{d_gravy}")
+        self.metric_charge.setText(f"{res.charge_at_ph74:+.2f}{d_charge}")
+        self.metric_aromaticity.setText(f"{res.aromaticity} %{d_arom}")
 
     def set_placeholder_3d(self, message: str):
         self.graphics_panel.setHtml(
@@ -166,10 +265,12 @@ class MainWindow(QMainWindow):
             self.protein_reader.setPlainText(data["protein"])
             clear_extra_highlights(self.dna_editor)
             clear_extra_highlights(self.protein_reader)
+            self._update_metrics(data["protein"])
             self.status_log.setText(f"[Система] Загружен эталон: {selected_name}")
         else:
             self.dna_editor.clear()
             self.protein_reader.clear()
+            self._clear_metrics_fields()
             self.status_log.setText("[Система] Режим свободного ввода. Вставьте ДНК или белок для поиска в базе.")
 
         self.dna_editor.blockSignals(False)
@@ -183,6 +284,7 @@ class MainWindow(QMainWindow):
         result = self.analyzer.analyze_from_dna(raw_dna, ref_dna, ref_protein)
 
         if not result.is_valid:
+            self._clear_metrics_fields()
             self.status_log.setText(f"[Ошибка валидации] {result.error_message}")
             return
 
@@ -193,6 +295,9 @@ class MainWindow(QMainWindow):
 
         highlight_mutations(self.dna_editor, result.dna_mutations, is_protein=False)
         highlight_mutations(self.protein_reader, result.protein_mutations, is_protein=True)
+
+        # Обновляем физико-химические метрики для полученной цепи белка (с дельтой от ref_protein)
+        self._update_metrics(result.protein_seq, ref_protein)
 
         self.current_protein_mutations = result.protein_mutations
         self.status_log.setText(f"[Анализатор ДНК] {result.summary_log}")
@@ -212,12 +317,16 @@ class MainWindow(QMainWindow):
         result = self.analyzer.analyze_from_protein(raw_protein, ref_protein)
 
         if not result.is_valid:
+            self._clear_metrics_fields()
             self.status_log.setText(f"[Ошибка валидации] {result.error_message}")
             return
 
         # При прямой правке белка сбрасываем подсветку ДНК (так как генетический код вырожден)
         clear_extra_highlights(self.dna_editor)
         highlight_mutations(self.protein_reader, result.protein_mutations, is_protein=True)
+
+        # Обновляем физико-химические метрики (с дельтой от ref_protein)
+        self._update_metrics(result.protein_seq, ref_protein)
 
         self.current_protein_mutations = result.protein_mutations
         self.status_log.setText(f"[Анализатор белка] {result.summary_log}")
@@ -247,15 +356,15 @@ class MainWindow(QMainWindow):
     def on_search_success(self, file_path: str):
         try:
             html_content = self.viewer_3d.build_protein_html(file_path, self.current_protein_mutations)
-
             self.graphics_panel.setHtml(html_content)
         except Exception as e:
             self.status_log.setText(f"[Ошибка 3D-рендера] Не удалось построить модель: {str(e)}")
 
     def on_search_error(self, error_message: str):
         self.status_log.setText(f"[База структур] {error_message}")
-
         self.set_placeholder_3d(error_message)
+
+
 if __name__ == "__main__":
     sys.argv.append("--ignore-gpu-blocklist")
     sys.argv.append("--enable-webgl")
