@@ -5,18 +5,21 @@ import os
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QTextEdit, QVBoxLayout,
     QHBoxLayout, QWidget, QPushButton, QSplitter, QComboBox,
-    QLabel, QTabWidget, QLineEdit, QFormLayout, QGroupBox
+    QLabel, QTabWidget, QLineEdit, QFormLayout, QGroupBox,
+    QSpinBox, QTableWidget, QTableWidgetItem, QHeaderView,
+    QFileDialog, QMessageBox
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 from PyQt6.QtCore import Qt, QThread
 
-# Модули SIGMA v1.3
+# Модули SIGMA v1.4
 from pdb_finder import LocalPDBFinder
 from protein_db import PROTEIN_REGISTRY
 from seq_analyzer import SequenceAnalyzer, VALID_DNA_CHARS, VALID_PROTEIN_CHARS
 from syntax_tools import SequenceSyntaxHighlighter, highlight_mutations, clear_extra_highlights
 from viewer_3d import Protein3DViewer
 from protein_metrics import ProteinMetricsCalculator
+from batch_scanner import BatchMutationScanner, BatchScanWorker
 
 # Принудительно отключаем черные списки видеокарт Chromium на уровне ОС
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--ignore-gpu-blocklist --disable-gpu-driver-bug-workarounds"
@@ -48,6 +51,9 @@ class MainWindow(QMainWindow):
         self.metrics_calc = ProteinMetricsCalculator()
         self.viewer_3d = Protein3DViewer()
         self.current_protein_mutations = []
+        self.batch_wt_metrics = None
+        self.batch_results = []
+        self.batch_worker = None
 
         self.setup_ui()
 
@@ -161,6 +167,75 @@ class MainWindow(QMainWindow):
         metrics_tab_layout.addStretch(1)  # Прижимаем карточку к верху вкладки
         self.left_tabs.addTab(metrics_tab, "Физ-хим метрики")
 
+        # === ВКЛАДКА 3: Пакетный скрининг ===
+        batch_tab = QWidget()
+        batch_layout = QVBoxLayout(batch_tab)
+        batch_layout.setContentsMargins(6, 10, 6, 6)
+
+        params_group = QGroupBox("Параметры сканирования домена (1-based)")
+        params_row = QHBoxLayout(params_group)
+
+        self.batch_start_spin = QSpinBox()
+        self.batch_start_spin.setMinimum(1)
+        self.batch_start_spin.setMaximum(9999)
+        self.batch_start_spin.setValue(1)
+
+        self.batch_end_spin = QSpinBox()
+        self.batch_end_spin.setMinimum(1)
+        self.batch_end_spin.setMaximum(9999)
+        self.batch_end_spin.setValue(1)
+
+        self.batch_aa_input = QLineEdit()
+        self.batch_aa_input.setMaxLength(1)
+        self.batch_aa_input.setFixedWidth(42)
+        self.batch_aa_input.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.batch_aa_input.setPlaceholderText("A")
+        self.batch_aa_input.setText("A")
+        self.batch_aa_input.setToolTip("Одна стандартная аминокислота (например: A, W, G, E)")
+
+        params_row.addWidget(QLabel("От:"))
+        params_row.addWidget(self.batch_start_spin)
+        params_row.addWidget(QLabel("До:"))
+        params_row.addWidget(self.batch_end_spin)
+        params_row.addSpacing(10)
+        params_row.addWidget(QLabel("Заменить на:"))
+        params_row.addWidget(self.batch_aa_input)
+        params_row.addStretch(1)
+
+        # Кнопки запуска и экспорта
+        batch_actions_row = QHBoxLayout()
+        self.batch_run_button = QPushButton("Запустить пакетный скрининг")
+        self.batch_run_button.clicked.connect(self.run_batch_screening)
+
+        self.batch_export_button = QPushButton("Сохранить в CSV")
+        self.batch_export_button.setEnabled(False)
+        self.batch_export_button.clicked.connect(self.export_batch_csv)
+
+        batch_actions_row.addWidget(self.batch_run_button, stretch=2)
+        batch_actions_row.addWidget(self.batch_export_button, stretch=1)
+
+        # Таблица результатов
+        self.batch_table = QTableWidget(0, 7)
+        self.batch_table.setHorizontalHeaderLabels([
+            "Мутация",
+            "Масса (Да)",
+            "pI",
+            "Нестабильность",
+            "GRAVY",
+            "Заряд (pH 7.4)",
+            "Ароматичность"
+        ])
+        self.batch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.batch_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.batch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.batch_table.horizontalHeader().setStretchLastSection(True)
+
+        batch_layout.addWidget(params_group)
+        batch_layout.addLayout(batch_actions_row)
+        batch_layout.addWidget(self.batch_table, stretch=1)
+
+        self.left_tabs.addTab(batch_tab, "Пакетный скрининг")
+
         left_layout.addWidget(self.left_tabs)
 
         # --- ПРАВАЯ ЧАСТЬ (Интерактивная 3D Графика) ---
@@ -172,7 +247,7 @@ class MainWindow(QMainWindow):
         main_splitter.setSizes([560, 620])
 
         # --- НИЖНЯЯ ЧАСТЬ (Строка логов) ---
-        self.status_log = QLabel("[Система] SIGMA v1.3 готова к работе.")
+        self.status_log = QLabel("[Система] SIGMA v1.4 готова к работе.")
         self.status_log.setStyleSheet("color: #ddd; background-color: #252525; padding: 6px; font-family: monospace;")
         self.status_log.setFixedHeight(32)
 
@@ -237,6 +312,114 @@ class MainWindow(QMainWindow):
         self.metric_charge.setText(f"{res.charge_at_ph74:+.2f}{d_charge}")
         self.metric_aromaticity.setText(f"{res.aromaticity} %{d_arom}")
 
+    def run_batch_screening(self):
+        """Запускает фоновый пакетный скрининг для выбранного эталонного белка"""
+        selected_name = self.protein_selector.currentText()
+        if selected_name not in PROTEIN_REGISTRY:
+            QMessageBox.warning(
+                self,
+                "Ограничение режима",
+                "Пакетный скрининг доступен только для эталонных белков из локальной БД."
+            )
+            return
+
+        wt_seq = PROTEIN_REGISTRY[selected_name]["protein"]
+        start_pos = self.batch_start_spin.value()
+        end_pos = self.batch_end_spin.value()
+        target_aa = self.batch_aa_input.text().strip().upper()
+        self.batch_aa_input.setText(target_aa)
+
+        is_valid, error_msg = BatchMutationScanner.validate_params(wt_seq, start_pos, end_pos, target_aa)
+        if not is_valid:
+            QMessageBox.warning(self, "Ошибка параметров скрининга", error_msg)
+            return
+
+        self.batch_run_button.setEnabled(False)
+        self.batch_export_button.setEnabled(False)
+        self.batch_table.setRowCount(0)
+        self.status_log.setText(f"[Скрининг] Запуск сканирования позиций {start_pos}..{end_pos} -> {target_aa}...")
+
+        self.batch_worker = BatchScanWorker(wt_seq, start_pos, end_pos, target_aa)
+        self.batch_worker.progress_updated.connect(
+            lambda cur, total: self.status_log.setText(f"[Скрининг] Обработано позиций: {cur} из {total}...")
+        )
+        self.batch_worker.scan_finished.connect(self._on_batch_scan_finished)
+        self.batch_worker.scan_failed.connect(self._on_batch_scan_failed)
+        self.batch_worker.start()
+
+    def _on_batch_scan_finished(self, wt_metrics, results):
+        """Заполняет таблицу результатами пакетного сканирования"""
+        self.batch_wt_metrics = wt_metrics
+        self.batch_results = results
+        self.batch_run_button.setEnabled(True)
+
+        self.batch_table.setRowCount(len(results))
+        fmt = ProteinMetricsCalculator.format_delta
+
+        for row_idx, item in enumerate(results):
+            m = item.metrics
+            d = item.delta
+
+            stability_label = "стаб." if m.is_stable else "нестаб."
+            row_values = [
+                item.mutation_code,
+                f"{m.molecular_weight_da}{fmt(d.molecular_weight_da, 2)}",
+                f"{m.isoelectric_point}{fmt(d.isoelectric_point, 2)}",
+                f"{m.instability_index} ({stability_label}){fmt(d.instability_index, 2)}",
+                f"{m.gravy}{fmt(d.gravy, 3)}",
+                f"{m.charge_at_ph74}{fmt(d.charge_at_ph74, 2)}",
+                f"{m.aromaticity}%{fmt(d.aromaticity, 1, '%')}"
+            ]
+
+            for col_idx, val_text in enumerate(row_values):
+                cell = QTableWidgetItem(val_text)
+                if col_idx == 0:
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.batch_table.setItem(row_idx, col_idx, cell)
+
+        self.batch_export_button.setEnabled(len(results) > 0)
+        self.status_log.setText(
+            f"[Скрининг] Готово! Сгенерировано и проанализировано мутаций: {len(results)}."
+        )
+
+    def _on_batch_scan_failed(self, error_text: str):
+        self.batch_run_button.setEnabled(True)
+        self.status_log.setText(f"[Ошибка скрининга] {error_text}")
+        QMessageBox.critical(self, "Ошибка скрининга", error_text)
+
+    def export_batch_csv(self):
+        """Сохраняет результаты текущего пакетного скрининга в CSV-файл"""
+        if not self.batch_results or self.batch_wt_metrics is None:
+            return
+
+        selected_name = self.protein_selector.currentText()
+        safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in selected_name).strip("_")
+        start_pos = self.batch_start_spin.value()
+        end_pos = self.batch_end_spin.value()
+        target_aa = self.batch_aa_input.text().strip().upper()
+
+        default_filename = f"SIGMA_scan_{safe_name}_{start_pos}-{end_pos}_to_{target_aa}.csv"
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить отчет пакетного скрининга",
+            default_filename,
+            "CSV таблицы (*.csv);;Все файлы (*)"
+        )
+
+        if not filepath:
+            return
+
+        try:
+            BatchMutationScanner.export_to_csv(
+                filepath=filepath,
+                protein_name=selected_name,
+                wt_metrics=self.batch_wt_metrics,
+                entries=self.batch_results
+            )
+            self.status_log.setText(f"[Экспорт] Отчет успешно сохранен: {os.path.basename(filepath)}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка сохранения CSV", f"Не удалось записать файл:\n{exc}")
+
     def set_placeholder_3d(self, message: str):
         self.graphics_panel.setHtml(
             f"<body style='background-color:#262626; color:#888; display:flex; justify-content:center; "
@@ -255,22 +438,42 @@ class MainWindow(QMainWindow):
         """Подставляет эталонные ДНК и белок или очищает поля в свободном режиме"""
         selected_name = self.protein_selector.currentText()
         self.current_protein_mutations = []
+        self.batch_wt_metrics = None
+        self.batch_results = []
+        self.batch_table.setRowCount(0)
+        self.batch_export_button.setEnabled(False)
 
         self.dna_editor.blockSignals(True)
         self.protein_reader.blockSignals(True)
 
         if selected_name in PROTEIN_REGISTRY:
             data = PROTEIN_REGISTRY[selected_name]
+            wt_protein = data["protein"]
+            seq_len = len(wt_protein)
+
             self.dna_editor.setPlainText(data["dna"])
-            self.protein_reader.setPlainText(data["protein"])
+            self.protein_reader.setPlainText(wt_protein)
             clear_extra_highlights(self.dna_editor)
             clear_extra_highlights(self.protein_reader)
-            self._update_metrics(data["protein"])
+            self._update_metrics(wt_protein)
+
+            # Настраиваем границы пакетного скрининга под длину эталона
+            self.batch_start_spin.setMaximum(seq_len)
+            self.batch_end_spin.setMaximum(seq_len)
+            self.batch_start_spin.setValue(1)
+            self.batch_end_spin.setValue(seq_len)
+            self.batch_run_button.setEnabled(True)
+            self.batch_run_button.setToolTip("Запустить сканирование точечных мутаций по выбранному диапазону")
+
             self.status_log.setText(f"[Система] Загружен эталон: {selected_name}")
         else:
             self.dna_editor.clear()
             self.protein_reader.clear()
             self._clear_metrics_fields()
+
+            self.batch_run_button.setEnabled(False)
+            self.batch_run_button.setToolTip("Пакетный скрининг доступен только для эталонных белков из базы данных")
+
             self.status_log.setText("[Система] Режим свободного ввода. Вставьте ДНК или белок для поиска в базе.")
 
         self.dna_editor.blockSignals(False)
