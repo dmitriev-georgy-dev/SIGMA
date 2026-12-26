@@ -2,6 +2,7 @@
 
 import sys
 import os
+import tempfile
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QTextEdit, QVBoxLayout,
     QHBoxLayout, QWidget, QPushButton, QSplitter, QComboBox,
@@ -10,7 +11,9 @@ from PyQt6.QtWidgets import (
     QFileDialog, QMessageBox
 )
 from PyQt6.QtWebEngineWidgets import QWebEngineView
-from PyQt6.QtCore import Qt, QThread
+from PyQt6.QtCore import Qt, QThread, QUrl
+from PyQt6.QtGui import QColor
+
 
 # Модули SIGMA v1.4
 from pdb_finder import LocalPDBFinder
@@ -20,6 +23,8 @@ from syntax_tools import SequenceSyntaxHighlighter, highlight_mutations, clear_e
 from viewer_3d import Protein3DViewer
 from protein_metrics import ProteinMetricsCalculator
 from batch_scanner import BatchMutationScanner, BatchScanWorker
+from chart_viewer import BatchChartBuilder, CHART_METRICS_CONFIG
+
 
 # Принудительно отключаем черные списки видеокарт Chromium на уровне ОС
 os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = "--ignore-gpu-blocklist --disable-gpu-driver-bug-workarounds"
@@ -54,6 +59,7 @@ class MainWindow(QMainWindow):
         self.batch_wt_metrics = None
         self.batch_results = []
         self.batch_worker = None
+        self.current_chart_html = ""
 
         self.setup_ui()
 
@@ -202,19 +208,27 @@ class MainWindow(QMainWindow):
         params_row.addWidget(self.batch_aa_input)
         params_row.addStretch(1)
 
-        # Кнопки запуска и экспорта
+        # Кнопки запуска и экспорта (CSV + График)
         batch_actions_row = QHBoxLayout()
-        self.batch_run_button = QPushButton("Запустить пакетный скрининг")
+        self.batch_run_button = QPushButton("Запустить скрининг")
         self.batch_run_button.clicked.connect(self.run_batch_screening)
 
         self.batch_export_button = QPushButton("Сохранить в CSV")
         self.batch_export_button.setEnabled(False)
         self.batch_export_button.clicked.connect(self.export_batch_csv)
 
+        self.batch_export_chart_button = QPushButton("Сохранить график")
+        self.batch_export_chart_button.setEnabled(False)
+        self.batch_export_chart_button.clicked.connect(self.export_batch_chart)
+
         batch_actions_row.addWidget(self.batch_run_button, stretch=2)
         batch_actions_row.addWidget(self.batch_export_button, stretch=1)
+        batch_actions_row.addWidget(self.batch_export_chart_button, stretch=1)
 
-        # Таблица результатов
+        # Подвкладки: Таблица и Интерактивный график
+        self.batch_view_tabs = QTabWidget()
+
+        # Подвкладка 1: Таблица результатов
         self.batch_table = QTableWidget(0, 7)
         self.batch_table.setHorizontalHeaderLabels([
             "Мутация",
@@ -230,9 +244,35 @@ class MainWindow(QMainWindow):
         self.batch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.batch_table.horizontalHeader().setStretchLastSection(True)
 
+        self.batch_view_tabs.addTab(self.batch_table, "Таблица результатов")
+
+        # Подвкладка 2: График дельт и аномалий
+        chart_container = QWidget()
+        chart_layout = QVBoxLayout(chart_container)
+        chart_layout.setContentsMargins(4, 6, 4, 4)
+
+        metric_select_row = QHBoxLayout()
+        metric_select_row.addWidget(QLabel("Метрика для графика:"))
+
+        self.chart_metric_selector = QComboBox()
+        for key, cfg in CHART_METRICS_CONFIG.items():
+            self.chart_metric_selector.addItem(cfg["label"], userData=key)
+        self.chart_metric_selector.currentIndexChanged.connect(self._refresh_batch_chart)
+
+        metric_select_row.addWidget(self.chart_metric_selector, stretch=1)
+
+        self.batch_chart_view = QWebEngineView()
+        self.batch_chart_view.page().profile().downloadRequested.connect(self._on_chart_download_requested)
+        self.batch_chart_view.setHtml(BatchChartBuilder.build_placeholder_html())
+
+        chart_layout.addLayout(metric_select_row)
+        chart_layout.addWidget(self.batch_chart_view, stretch=1)
+
+        self.batch_view_tabs.addTab(chart_container, "График аномалий")
+
         batch_layout.addWidget(params_group)
         batch_layout.addLayout(batch_actions_row)
-        batch_layout.addWidget(self.batch_table, stretch=1)
+        batch_layout.addWidget(self.batch_view_tabs, stretch=1)
 
         self.left_tabs.addTab(batch_tab, "Пакетный скрининг")
 
@@ -247,7 +287,7 @@ class MainWindow(QMainWindow):
         main_splitter.setSizes([560, 620])
 
         # --- НИЖНЯЯ ЧАСТЬ (Строка логов) ---
-        self.status_log = QLabel("[Система] SIGMA v1.4 готова к работе.")
+        self.status_log = QLabel("[Система] SIGMA v1.5 готова к работе.")
         self.status_log.setStyleSheet("color: #ddd; background-color: #252525; padding: 6px; font-family: monospace;")
         self.status_log.setFixedHeight(32)
 
@@ -336,7 +376,11 @@ class MainWindow(QMainWindow):
 
         self.batch_run_button.setEnabled(False)
         self.batch_export_button.setEnabled(False)
+        self.batch_export_chart_button.setEnabled(False)
         self.batch_table.setRowCount(0)
+        self.batch_chart_view.setHtml(
+            BatchChartBuilder.build_placeholder_html("Выполняется расчет и построение графика...")
+        )
         self.status_log.setText(f"[Скрининг] Запуск сканирования позиций {start_pos}..{end_pos} -> {target_aa}...")
 
         self.batch_worker = BatchScanWorker(wt_seq, start_pos, end_pos, target_aa)
@@ -348,17 +392,30 @@ class MainWindow(QMainWindow):
         self.batch_worker.start()
 
     def _on_batch_scan_finished(self, wt_metrics, results):
-        """Заполняет таблицу результатами пакетного сканирования"""
+        """Заполняет таблицу и строит интерактивный график по результатам сканирования"""
         self.batch_wt_metrics = wt_metrics
         self.batch_results = results
         self.batch_run_button.setEnabled(True)
 
+        # Рассчитываем пороги выбросов (±2σ) по ключевым метрикам для подсветки строк таблицы
+        gravy_thresh = BatchChartBuilder.compute_sigma_threshold([r.delta.gravy for r in results])
+        inst_thresh = BatchChartBuilder.compute_sigma_threshold([r.delta.instability_index for r in results])
+
         self.batch_table.setRowCount(len(results))
         fmt = ProteinMetricsCalculator.format_delta
+        outlier_count = 0
 
         for row_idx, item in enumerate(results):
             m = item.metrics
             d = item.delta
+
+            is_critical = (
+                (gravy_thresh > 0 and abs(d.gravy) >= gravy_thresh)
+                or (inst_thresh > 0 and abs(d.instability_index) >= inst_thresh)
+            )
+            item.is_outlier = is_critical
+            if is_critical:
+                outlier_count += 1
 
             stability_label = "стаб." if m.is_stable else "нестаб."
             row_values = [
@@ -375,11 +432,19 @@ class MainWindow(QMainWindow):
                 cell = QTableWidgetItem(val_text)
                 if col_idx == 0:
                     cell.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if is_critical:
+                    cell.setBackground(QColor("#ffebee"))
                 self.batch_table.setItem(row_idx, col_idx, cell)
 
-        self.batch_export_button.setEnabled(len(results) > 0)
+        has_data = len(results) > 0
+        self.batch_export_button.setEnabled(has_data)
+        self.batch_export_chart_button.setEnabled(has_data)
+
+        # Строим график по выбранной метрике
+        self._refresh_batch_chart()
+
         self.status_log.setText(
-            f"[Скрининг] Готово! Сгенерировано и проанализировано мутаций: {len(results)}."
+            f"[Скрининг] Готово! Проанализировано мутаций: {len(results)} (выбросов >2σ: {outlier_count})."
         )
 
     def _on_batch_scan_failed(self, error_text: str):
@@ -419,6 +484,96 @@ class MainWindow(QMainWindow):
             self.status_log.setText(f"[Экспорт] Отчет успешно сохранен: {os.path.basename(filepath)}")
         except Exception as exc:
             QMessageBox.critical(self, "Ошибка сохранения CSV", f"Не удалось записать файл:\n{exc}")
+
+    def _refresh_batch_chart(self):
+        """Перерисовывает график при смене метрики или завершении скрининга"""
+        if not self.batch_results:
+            self.current_chart_html = ""
+            self.batch_chart_view.setHtml(BatchChartBuilder.build_placeholder_html())
+            return
+
+        selected_name = self.protein_selector.currentText()
+        target_aa = self.batch_aa_input.text().strip().upper()
+        metric_key = self.chart_metric_selector.currentData() or "gravy"
+
+        self.current_chart_html = BatchChartBuilder.build_delta_chart_html(
+            protein_name=selected_name,
+            target_aa=target_aa,
+            entries=self.batch_results,
+            metric_key=metric_key,
+        )
+
+        # Грузим через локальный временный файл, чтобы обойти лимит setHtml() в 2 МБ
+        temp_chart_path = os.path.join(tempfile.gettempdir(), "sigma_batch_chart.html")
+        with open(temp_chart_path, "w", encoding="utf-8") as f:
+            f.write(self.current_chart_html)
+
+        self.batch_chart_view.setUrl(QUrl.fromLocalFile(temp_chart_path))
+
+    def export_batch_chart(self):
+        """Сохраняет текущий график в интерактивный HTML или изображение PNG"""
+        if not self.batch_results or not self.current_chart_html:
+            return
+
+        selected_name = self.protein_selector.currentText()
+        safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in selected_name).strip("_")
+        metric_key = self.chart_metric_selector.currentData() or "gravy"
+        target_aa = self.batch_aa_input.text().strip().upper()
+
+        default_filename = f"SIGMA_chart_{safe_name}_{metric_key}_to_{target_aa}.png"
+        filepath, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить график аномалий",
+            default_filename,
+            "Изображение PNG (*.png);;Интерактивный график HTML (*.html)"
+        )
+
+        if not filepath:
+            return
+
+        try:
+            if filepath.lower().endswith(".html") or "HTML" in selected_filter:
+                if not filepath.lower().endswith(".html"):
+                    filepath += ".html"
+                with open(filepath, "w", encoding="utf-8") as f:
+                    f.write(self.current_chart_html)
+            else:
+                if not filepath.lower().endswith(".png"):
+                    filepath += ".png"
+                # Переключаемся на вкладку графика перед снимком, чтобы виджет гарантированно был отрисован
+                self.batch_view_tabs.setCurrentIndex(1)
+                QApplication.processEvents()
+                pixmap = self.batch_chart_view.grab()
+                pixmap.save(filepath, "PNG")
+
+            self.status_log.setText(f"[Экспорт] График успешно сохранен: {os.path.basename(filepath)}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Ошибка сохранения графика", f"Не удалось сохранить файл:\n{exc}")
+
+    def _on_chart_download_requested(self, download):
+        """Открывает диалог сохранения файла при нажатии на иконку фотоаппарата в Plotly"""
+        selected_name = self.protein_selector.currentText()
+        safe_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in selected_name).strip("_")
+        metric_key = self.chart_metric_selector.currentData() or "gravy"
+        target_aa = self.batch_aa_input.text().strip().upper()
+
+        default_filename = f"SIGMA_plot_{safe_name}_{metric_key}_to_{target_aa}.png"
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить снимок графика (Plotly)",
+            default_filename,
+            "Изображение PNG (*.png);;Все файлы (*)"
+        )
+
+        if filepath:
+            if not filepath.lower().endswith(".png"):
+                filepath += ".png"
+            download.setDownloadDirectory(os.path.dirname(filepath))
+            download.setDownloadFileName(os.path.basename(filepath))
+            download.accept()
+            self.status_log.setText(f"[Экспорт] Снимок графика сохранен: {os.path.basename(filepath)}")
+        else:
+            download.cancel()
 
     def set_placeholder_3d(self, message: str):
         self.graphics_panel.setHtml(

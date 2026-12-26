@@ -18,6 +18,7 @@ class BatchMutationEntry:
     mutant_sequence: str        # Полная мутантная последовательность
     metrics: ProteinMetricsResult
     delta: ProteinMetricsDelta
+    is_outlier: bool = False    # Флаг статистического выброса (задел под фенотипический ИИ в v1.6)
 
 
 class BatchMutationScanner:
